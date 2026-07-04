@@ -1,18 +1,17 @@
 [project]
 name = "easiwise-ha"
 version = "0.1.0"
-description = ""
+description = "Home Assistant custom integration for EasiWise smart geyser controllers"
 authors = [
     {name = "johanrbothma",email = "johanbothma917@gmail.com"}
 ]
 readme = "README.md"
-requires-python = ">=3.14"
+# ponytail: match HA's runtime, not the newest Python. Confirm against the HA version you run.
+requires-python = ">=3.13"
 dependencies = [
 ]
 
 [tool.poetry]
-packages = [{include = "easiwise_ha", from = "src"}]
-
-[build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+# Not a distributable package — HA/HACS loads custom_components/easiwise/ directly.
+# Poetry only manages the dev/test venv here.
+package-mode = false
