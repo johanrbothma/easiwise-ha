@@ -42,3 +42,27 @@ async def test_slot_time_valid_writes_all_four_slots(coordinator):
 async def test_set_tariff_rand_converts_to_cents(coordinator):
     await coordinator.async_set_tariff_rand(3.03)
     assert ("set_tariff", 303) in coordinator.client.calls
+
+
+async def test_set_temp_rejects_out_of_range(coordinator):
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_temp(90)
+    assert not any(c[0] == "set_temp" for c in coordinator.client.calls)
+
+
+async def test_set_temp_in_range_records_call(coordinator):
+    await coordinator.async_set_temp(60)
+    assert ("set_temp", 60) in coordinator.client.calls
+
+
+async def test_set_slot_temp_rejects_out_of_range(coordinator):
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_slot_temp(1, 90)
+    assert not any(c[0] == "temps" for c in coordinator.client.calls)
+
+
+async def test_set_temp_schedules_refresh(coordinator):
+    await coordinator.async_set_temp(60)
+    assert coordinator._refresh_unsub is not None
+    coordinator.cancel_pending_refresh()
+    assert coordinator._refresh_unsub is None

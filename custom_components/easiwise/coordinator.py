@@ -13,7 +13,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import EasiWiseClient
-from .const import DOMAIN, POST_WRITE_DELAY, SLOW_POLL_EVERY
+from .const import DOMAIN, MAX_TEMP, MIN_TEMP, POST_WRITE_DELAY, SLOW_POLL_EVERY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +76,8 @@ class EasiwiseDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # --- write actions -----------------------------------------------------
 
     async def async_set_temp(self, temp: int) -> None:
+        if not (MIN_TEMP <= temp <= MAX_TEMP):
+            raise HomeAssistantError(f"Temperature {temp} out of range {MIN_TEMP}-{MAX_TEMP}")
         await self.client.async_set_temp(temp)
         self._schedule_refresh()
 
@@ -98,6 +100,8 @@ class EasiwiseDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._schedule_refresh()
 
     async def async_set_slot_temp(self, slot: int, temp: int) -> None:
+        if not (MIN_TEMP <= temp <= MAX_TEMP):
+            raise HomeAssistantError(f"Temperature {temp} out of range {MIN_TEMP}-{MAX_TEMP}")
         current = dict(self.data["timer"])
         current[f"T{slot}t"] = temp
         params = {f"T{s}t": current[f"T{s}t"] for s in (1, 2, 3, 4)}
