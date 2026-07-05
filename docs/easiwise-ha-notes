@@ -1,0 +1,251 @@
+# EasiWise Smart Geyser Controller — Reverse Engineering Notes & Home Assistant Integration Brief
+
+This document captures everything discovered about the EasiWise geyser controller's
+local API, plus context needed to build a Home Assistant custom integration for it.
+It's written to be handed to a fresh session (human or Claude Code) with no prior
+context on this project.
+
+---
+
+## 1. Background
+
+EasiWise is a South African-made smart geyser (water heater) controller. It has no
+cloud service and no published API — control happens entirely over a phone app
+(iOS/Android) that connects directly to a WiFi hotspot broadcast by the controller
+itself. There is no known Home Assistant integration for it (checked: unlike
+GeyserWise and Geyserwala/Thingwala, which have documented local APIs and existing
+HA integrations, EasiWise has nothing public).
+
+Everything in this document was discovered by MITM-proxying the official EasiWise
+app's traffic while connected to the geyser's own hotspot.
+
+## 2. Network architecture
+
+**The core constraint:** the geyser does not join your home WiFi — it creates its
+own isolated access point (default gateway `192.168.4.1`), and the phone/app
+connects to *that* network directly. A single WiFi radio can only be associated
+with one AP at a time, so a Home Assistant server on your home LAN cannot
+simultaneously be a client of the geyser's hotspot using the same radio.
+
+**Solution:** a bridge device between the two networks. Options considered:
+
+1. **USB WiFi dongle on the HA host** — second radio stays associated with the
+   geyser's hotspot; a static route sends traffic for that subnet out the dongle's
+   interface. This is the option Johan is going with.
+2. **Travel router in WISP/repeater-client mode** (e.g. GL.iNet) — associates to
+   the geyser's hotspot as a client, NATs it onto an Ethernet port plugged into
+   the home LAN. Standard trick for this exact scenario, arguably more robust
+   than option 1 since it doesn't depend on the HA host being physically close
+   enough to the geyser's weak AP signal.
+3. **ESP32 bridge** — technically possible (concurrent AP+STA) but needs a second
+   uplink (e.g. Ethernet via W5500 module) to actually bridge two networks; more
+   fiddly than the above for no real benefit here.
+
+No decision has been locked in yet on the final bridge topology beyond "USB WiFi
+dongle" as the current plan — worth confirming reachability/latency once wired up
+before assuming polling intervals will be fast/reliable.
+
+## 3. How the API was found
+
+Since the geyser hotspot has no internet and the app talks to it over what turned
+out to be **plain HTTP on port 80 with zero authentication**, the traffic was
+captured with `mitmproxy` (`mitmweb`, saving to a `.flow` file) with a laptop and
+phone both joined to the geyser's hotspot, phone's WiFi proxy pointed at the
+laptop. No CA certificate install was needed — confirmed no HTTPS traffic to
+anything other than OS captive-portal checks (`connectivitycheck.gstatic.com` on
+Android, `captive.apple.com` on iOS), which are unrelated to the app.
+
+Two capture sessions were done — one from Android, one from iOS — to get full
+endpoint coverage, since not every UI action was triggered in the first pass.
+
+**⚠️ Sensitive data note:** one captured request (`POST /wifi`) contained the
+actual hotspot SSID and password in plaintext. Do not commit raw `.flow` or `.har`
+capture files to any public repo. Treat them as containing secrets.
+
+## 4. Full endpoint reference
+
+Base URL: `http://192.168.4.1` (or whatever IP the bridge assigns/relays to).
+
+### Read (GET)
+
+| Endpoint | Returns |
+|---|---|
+| `GET /` or `GET /index` | Full status blob (see §5) |
+| `GET /timer` | Current 4-slot timer schedule (see §5) |
+| `GET /energy` | Daily kWh for last 31 days + running total |
+
+### Write (POST, query-string params, no body)
+
+| Endpoint | Params | Effect |
+|---|---|---|
+| `/setdt` | `DD,MM,YY,hh,mm` | Set date/time |
+| `/settemp` | `GBT` | Set boost/setpoint temperature |
+| `/settimer` | `T1t,T2t,T3t,T4t` | Set per-slot target temps |
+| `/settimer` | `T1hn,T1mn,T1hf,T1mf,T2hn,T2mn,T2hf,T2mf,T3hn,T3mn,T3hf,T3mf,T4hn,T4mn,T4hf,T4mf` | Set per-slot on/off hour+minute (all 4 slots sent together in one call — device behavior when only some are provided is untested) |
+| `/boost` | *(none)* | **Toggles** current boost state — no explicit on/off param |
+| `/holiday` | *(none)* | **Toggles** current holiday-mode state — no explicit on/off param |
+| `/holdt` | `Ds,Ms,Ys,hs,ms,De,Me,Ye,he,me` | Set holiday start/end date+time (`s`=start, `e`=end) |
+| `/save` | `ado` (0/1) | Automatic Geyser Drop Out on/off (see §6) |
+| `/save` | `tar` | Electricity tariff, **in cents** (e.g. `303` = R3.03/kWh) |
+| `/wifi` | `wapn,wpw` | Set the geyser's own hotspot SSID/password |
+
+Note both `/save?ado=` and `/save?tar=` hit the same path — presumably any
+`/save` call just persists whichever known param(s) are present in the query
+string. Untested whether multiple params can be combined in one `/save` call
+(e.g. `/save?ado=1&tar=303` together).
+
+## 5. Field reference
+
+### `/index` (and `/`) — status poll
+
+| Field | Meaning | Confidence |
+|---|---|---|
+| `hh`,`mm`,`DD`,`MM`,`YY` | Current date/time | Confirmed |
+| `GT` | Current Geyser Temperature | Confirmed |
+| `GBT` | Geyser Boost/setpoint Temperature | Confirmed |
+| `Bst` | Boost active (0/1) | Confirmed |
+| `Hol` | Holiday mode active (0/1) | Confirmed |
+| `SEE` | Solar element enabled | Guessed, plausible, unverified |
+| `WLE` | Water Leak (fault flag) | Guessed |
+| `WVS` | Water Valve Status | Guessed |
+| `GTE` | Geyser Temperature sensor fault | Guessed |
+| `EME` | Element fault | Guessed |
+| `OTE` | Overtemperature fault | Guessed |
+| `SPE` | Solar Panel fault | Guessed |
+| `S1E` | Sensor 1 fault | Guessed |
+| `S2E` | Sensor 2 fault | Guessed |
+| `GON` | Element currently heating (0/1) | Guessed, fairly confident |
+| `ADO` | Automatic Geyser Drop Out enabled | **Confirmed** (app tooltip: "When activated, as soon as controller notices temperature drop due to water usage, geyser will switch off (if geyser is ON or in BOOST mode)") |
+| `Vem` | Unknown — never changed across either capture | Unconfirmed |
+| `Vel` | Firmware/protocol version (observed value: `10`) | Guessed |
+| `UPD` | Unknown — never changed | Unconfirmed |
+| `PV` | Unknown — never changed (possibly "PV" = photovoltaic/solar related, given the Solar Geyser Inverter product line) | Unconfirmed |
+| `ST` | Unknown — never changed, always `0` | Unconfirmed |
+| `Hst` | 10-digit string, unknown structure — possibly a per-hour heating history bitmap | Unconfirmed |
+| `Hed` | 10-digit string, same pattern as `Hst`, unknown — possibly a per-hour error/fault history bitmap | Unconfirmed |
+
+### `/timer` — 4-slot schedule
+
+Each slot `N` (1–4) has:
+- `TNhn`, `TNmn` — start (on) hour, minute
+- `TNhf`, `TNmf` — stop (off) hour, minute
+- `TNt` — target temperature for that slot
+
+Based on captured values, **T1/T2 appear to be the weekday pair** (morning +
+evening) and **T3/T4 the weekend pair** — e.g. captured T1 was 04:30–07:00 and T3
+was 05:30–08:00 (same "morning" slot, later start on weekends), while T2 and T4
+were both 17:00–20:00. This mapping is inferred, not confirmed via an explicit
+weekday/weekend label anywhere in the payload — worth double-checking against the
+app's UI labels before hard-coding this assumption into entity naming.
+
+### `/energy` — usage
+
+`D1`...`D31` — kWh used per day, most recent 31 days (index-to-actual-date mapping
+not yet confirmed — is `D1` today, or 31 days ago?). `TA` — running total
+(observed value `303` — unclear if kWh or some other unit; coincidentally equal to
+the tariff-in-cents value used in the same session, which is very likely just a
+coincidence from the test data, not a real relationship — verify independently).
+
+**Still outstanding:** the iOS-only "usage overview" screen (30-day view
+mentioned by the user as a distinct feature from `/energy`) was captured but not
+yet distinguished in the flow — needs a closer pass to confirm whether it's a
+different endpoint or just a different rendering of `/energy`'s data.
+
+## 6. Behavioral quirks (important for coordinator/entity design)
+
+- **State changes lag polling.** In at least one bracketed test, a POST's effect
+  didn't show up on the very next `/index` poll — took one extra poll cycle.
+  Don't assume optimistic state right after a write; either poll again with a
+  short delay before trusting the read, or mark entities as "assumed state" until
+  confirmed.
+- **Holiday-off has a side effect on boost.** Turning holiday mode off (second
+  `/holiday` call in a toggle pair) was observed to also set `Bst` (boost) to `1`.
+  This lines up with the printed EasiWise manual, which documents that on the
+  physical control panel, pressing the BOOST button is the way you cancel holiday
+  mode — so the firmware appears to treat "cancel holiday" and "trigger boost" as
+  the same underlying action, even when holiday is cancelled via the app/API
+  rather than the physical button. The integration should not assume boost and
+  holiday are independent toggles.
+- **`/boost` and `/holiday` are stateless toggles**, not set-explicit-state calls.
+  There's no way to say "set boost to ON" — only "flip whatever it currently is."
+  This means: (a) if two toggle calls race (e.g. HA calls it while the physical
+  panel is also being pressed), state can end up wrong, and (b) the integration
+  should always re-read state before deciding whether a toggle is needed to reach
+  a desired target state.
+- **No authentication whatsoever.** Anyone associated with the geyser's hotspot
+  can control it. Not an integration concern per se, but worth being aware of —
+  don't assume any request needs auth headers/tokens.
+
+## 7. Home Assistant integration design considerations
+
+Not yet decided — to be worked out with Claude Code — but here's the landscape as
+discussed so far:
+
+- **Entity domain for the main control:** `water_heater` is the natural fit —
+  native support for current/target temperature, an operation-mode list (could
+  map "normal"/"boost" to it), and an away-mode toggle (maps naturally to holiday
+  mode). Alternative/supplement: plain `switch` entities for boost/holiday/ADO if
+  operation-mode mapping feels awkward for automations.
+- **Sensors:** daily + total energy (for the HA Energy dashboard), current temp
+  (mirrors water_heater's own current_temperature, but useful as a standalone
+  sensor for history graphing), tariff.
+- **Binary sensors:** the fault flags (`WLE`, `GTE`, `EME`, `OTE`, `SPE`, `S1E`,
+  `S2E`) — but see confidence caveats in §5 before hard-coding meanings.
+- **Timer schedule:** unclear yet whether to expose the 4 slots as editable HA
+  entities (e.g. `time` + `number` per slot = up to 12 entities) or treat the
+  schedule as configure-once-via-the-app and have the integration mainly read +
+  do live control (temp/boost/holiday/ADO). Open decision.
+- **Config flow:** should just need host/IP (no auth). Consider validating
+  connectivity by hitting `/index` during setup.
+- **Polling interval:** keep gentle — this is a cheap embedded HTTP server, not a
+  robust API. 30s was mentioned as a starting point, not tested for reliability
+  under load.
+- **Unique ID / device identity:** the device doesn't expose any serial number or
+  MAC in the captured payloads so far — likely need to use the configured host/IP
+  as the unique identifier, with the caveat that this breaks if the IP changes
+  (relevant given the bridge-device network setup in §2 — the geyser's IP might
+  not be stable from HA's perspective depending on the bridge topology chosen).
+
+## 8. Publishing plan
+
+Confirmed: **HACS custom repository**, not the HACS default store, not core Home
+Assistant. This means no external review process, but the repo should still be
+built to a normal integration's standard (config_flow, coordinator, proper entity
+types) since it'll be used daily.
+
+Mechanics:
+1. Public GitHub repo, integration code at `custom_components/easiwise/` (path is
+   load-bearing for HACS).
+2. `hacs.json` at repo root marking it as a valid HACS integration repo.
+3. Tag a GitHub release (even `v0.1.0`) — HACS versions off tags/releases.
+4. In HA: HACS → Custom repositories → add the repo URL, category "Integration".
+5. **Do not commit** any `.flow`/`.har` capture files or anything containing the
+   hotspot SSID/password from §3 into the repo.
+
+## 9. Open questions to resolve before/while building
+
+- What do `Vem`, `UPD`, `PV`, `ST`, `Hst`, `Hed` actually represent? (Never
+  changed across either capture — may need a longer capture window, a fault
+  condition, or a full day/week cycle to observe them changing.)
+- Is the T1/T2 = weekday, T3/T4 = weekend mapping actually correct, or backwards,
+  or configurable elsewhere?
+- What's the actual min/max allowed for `GBT` (setpoint temp)? Not yet probed.
+- Does the iOS "usage overview" screen hit a distinct endpoint from `/energy`, or
+  just re-render the same data?
+- Can `/save` accept multiple params in one call (e.g. `ado` and `tar` together)?
+- Confirm `D1`..`D31` date ordering (is index 1 today or 31 days ago?) and confirm
+  the unit/meaning of `TA`.
+
+## 10. Network/bridge setup checklist (for Claude Code to help finish)
+
+- USB WiFi dongle purchased, needs to be connected as a station client to the
+  geyser's hotspot SSID/password while the host's primary interface stays on the
+  home LAN.
+- Add a static route so traffic to `192.168.4.0/24` (or whatever subnet the
+  geyser uses) goes out the dongle's interface specifically.
+- Confirm the geyser's IP stays fixed at `192.168.4.1` once bridged this way (it
+  should, since the geyser is the AP/DHCP server on that subnet).
+- Decide where this bridging happens: directly on the Home Assistant host itself,
+  or on a separate small machine (e.g. a Pi) that just proxies/relays — affects
+  whether the integration can assume `192.168.4.1` is directly reachable or needs
+  a different address.
