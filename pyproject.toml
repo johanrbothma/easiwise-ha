@@ -6,8 +6,8 @@ authors = [
     {name = "johanrbothma",email = "johanbothma917@gmail.com"}
 ]
 readme = "README.md"
-# ponytail: match HA's runtime, not the newest Python. Confirm against the HA version you run.
-requires-python = ">=3.13"
+# Home Assistant 2026.7.x requires Python 3.14.
+requires-python = ">=3.14"
 dependencies = [
 ]
 
@@ -15,3 +15,19 @@ dependencies = [
 # Not a distributable package — HA/HACS loads custom_components/easiwise/ directly.
 # Poetry only manages the dev/test venv here.
 package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+# NOTE: Poetry's resolver cannot handle Home Assistant's dependency tree (hangs
+# indefinitely). Install the dev env with pip into the poetry venv instead:
+#   poetry env use python3.14
+#   "$(poetry env info --path)/bin/python" -m pip install \
+#       pytest-homeassistant-custom-component==0.13.345 pytest
+# These pins are the record; pytest-homeassistant-custom-component==0.13.345
+# pulls homeassistant==2026.7.1.
+homeassistant = "2026.7.1"
+pytest-homeassistant-custom-component = "0.13.345"
+pytest = "*"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
