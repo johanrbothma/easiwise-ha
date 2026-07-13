@@ -1,5 +1,10 @@
 # EasiWise Geyser — Home Assistant integration
 
+> NOTE:
+> VERY MUCH A WORK IN PROGRESS
+> A LOT OF UNTESTED AI CODE. CURRENTLY BUSY WITH SELF TESTS AND IMPROVEMENTS
+> CURRENT STATE: SCAFFOLDED AND BASIC FUNCTIONALITY DONE BY AI
+
 Local control of an EasiWise smart geyser/water heater over its undocumented
 HTTP API. Custom HACS integration.
 
